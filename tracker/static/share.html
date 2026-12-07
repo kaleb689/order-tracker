@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inventory</title><link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<div class="wrap">
+  <header class="top"><h1 id="title">Inventory</h1><div class="grow"></div><span class="muted" id="sum"></span></header>
+  <div class="toolbar"><input type="text" id="search" placeholder="Search…" style="flex:1"></div>
+  <main id="view" class="grid"></main>
+</div>
+<script>
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money = v => '$' + (+v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+let D;
+async function load(){
+  const tok = location.pathname.split('/').pop();
+  const r = await fetch('/api/public/' + tok);
+  if (!r.ok) { document.getElementById('view').innerHTML = '<div class="empty-state">This link is no longer active.</div>'; return; }
+  D = await r.json();
+  document.getElementById('title').textContent = D.label || 'Inventory';
+  document.getElementById('sum').textContent = `${D.total_units} items · ${D.items.length} products` + (D.show_prices ? ` · ${money(D.inventory_value)}` : '');
+  render();
+}
+function render(){
+  const q = document.getElementById('search').value.toLowerCase();
+  const rows = D.items.filter(i => i.name.toLowerCase().includes(q));
+  document.getElementById('view').innerHTML = rows.length ? rows.map(i => `
+    <div class="card"><div class="img ${i.image_url?'':'empty'}">${i.image_url?`<img src="${esc(i.image_url)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('empty');this.replaceWith('No image')">`:'No image'}</div>
+    <div class="body"><div class="name">${esc(i.name)}</div>
+    <div class="nums"><span>Qty<br><b>${i.qty}</b></span>${D.show_prices?`<span>Paid each<br><b>${money(i.avg_cost)}</b></span>`:''}</div></div></div>`).join('')
+    : '<div class="empty-state">Nothing to show.</div>';
+}
+document.getElementById('search').oninput = render;
+load();
+</script>
+</body></html>

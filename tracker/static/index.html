@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Order Tracker</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1>Order <span>Tracker</span></h1>
+    <div class="grow"></div>
+    <span class="muted small" id="lastScan"></span>
+    <button class="btn primary" id="scanBtn">Scan emails</button>
+    <a class="btn" href="/logout" style="text-decoration:none;color:inherit">Log out</a>
+  </header>
+
+  <section class="kpis" id="kpis"></section>
+
+  <nav class="tabs" id="tabs"></nav>
+  <div class="toolbar" id="toolbar">
+    <input type="text" id="search" placeholder="Search items, order #, email…" style="flex:1;min-width:200px">
+    <select id="retailerFilter"><option value="">All retailers</option></select>
+    <button class="btn primary" id="sellSelected" style="display:none">Sell selected</button>
+  </div>
+  <main id="view"></main>
+</div>
+
+<!-- Sell dialog -->
+<dialog id="sellDlg">
+  <div class="hd"><h3>Sell items</h3><button class="btn sm" data-close>✕</button></div>
+  <div class="bd">
+    <div class="sellrow muted small" style="border:0"><span></span><span>Item</span><span>Qty</span><span>Sold for</span><span>Price is</span></div>
+    <div id="sellRows"></div>
+    <div class="form" style="margin-top:12px">
+      <label>Date sold<input type="date" id="sellDate"></label>
+      <label>Note (buyer, platform…)<input type="text" id="sellNote"></label>
+    </div>
+  </div>
+  <div class="ft"><span class="grow" id="sellPreview"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="sellConfirm">Record sale</button></div>
+</dialog>
+
+<!-- Edit item dialog -->
+<dialog id="editDlg">
+  <div class="hd"><h3>Edit item</h3><button class="btn sm" data-close>✕</button></div>
+  <div class="bd">
+    <div class="form" style="grid-template-columns:1fr">
+      <label>Name<input type="text" id="eName"></label>
+    </div>
+    <div class="form" style="margin-top:8px">
+      <label>Qty ordered<input type="number" min="1" id="eQty"></label>
+      <label>Price each (listed)<input type="number" step="0.01" id="ePrice"></label>
+      <label>What you paid each (incl. tax/ship)<input type="number" step="0.01" id="eCost"></label>
+    </div>
+    <div class="form" style="grid-template-columns:1fr;margin-top:8px">
+      <label>Image URL<input type="text" id="eImg"></label>
+    </div>
+    <div class="form" style="margin-top:8px">
+      <label>Move whole line to
+        <select id="eStage"><option value="">— keep —</option><option>ordered</option><option>shipped</option><option>delivered</option><option>cancelled</option></select>
+      </label>
+    </div>
+  </div>
+  <div class="ft"><button class="btn danger" id="eDeleteOrder">Delete whole order</button><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="eSave">Save</button></div>
+</dialog>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const money = v => (v == null || isNaN(v)) ? '—' : (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtDate = s => s ? new Date(s).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}) : '';
+function toast(msg){ const t=$('#toast'); t.textContent=msg; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',3200); }
+async function api(path, opts={}){
+  const o = {headers:{}, ...opts};
+  if (o.body && !(o.body instanceof FormData)) { o.headers['Content-Type']='application/json'; o.body=JSON.stringify(o.body); }
+  const r = await fetch(path, o);
+  if (r.status === 401) { location.href='/login'; return; }
+  const j = await r.json().catch(()=>({}));
+  if (!r.ok) throw new Error(j.error || ('Error ' + r.status));
+  return j;
+}
+document.querySelectorAll('dialog [data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
+
+let S = null, tab = localStorage.getItem('tab') || 'onhand', selected = new Map();
+const TABS = [['ordered','Ordered'],['shipped','Shipped'],['delivered','Delivered'],['onhand','On hand'],['sold','Sold'],['cancelled','Cancelled'],['settings','Settings']];
+
+async function load(){
+  S = await api('/api/summary');
+  renderKpis(); renderTabs(); fillRetailers(); render();
+  $('#lastScan').textContent = S.last_scan ? 'Last scan ' + new Date(S.last_scan).toLocaleString() : 'Not scanned yet';
+  if (S.scan && S.scan.running) pollScan();
+}
+
+function renderKpis(){
+  const s = S.stats;
+  $('#kpis').innerHTML = `
+    <div class="kpi hero"><div class="l">Inventory value</div><div class="v">${money(s.inventory_value)}</div><div class="s">${s.on_hand_units} units on hand · ${s.on_hand_products} products</div></div>
+    <div class="kpi hero"><div class="l">Total profit</div><div class="v ${s.total_profit>=0?'pos':'neg'}">${money(s.total_profit)}</div><div class="s">${s.margin_pct==null?'No sales yet':s.margin_pct+'% margin'} · ${s.units_sold} sold</div></div>
+    <div class="kpi"><div class="l">Revenue</div><div class="v">${money(s.revenue)}</div><div class="s">Cost of sold ${money(s.cost_of_sold)}</div></div>
+    <div class="kpi"><div class="l">Ordered</div><div class="v">${s.ordered_units}</div><div class="s">${money(s.ordered_value)} not shipped yet</div></div>
+    <div class="kpi"><div class="l">Shipped</div><div class="v">${s.shipped_units}</div><div class="s">${money(s.shipped_value)} in transit</div></div>`;
+}
+
+function counts(){ return {ordered:S.stages.ordered.length, shipped:S.stages.shipped.length, delivered:S.stages.delivered.length, onhand:S.on_hand.length, sold:S.sales.length, cancelled:S.stages.cancelled.length}; }
+function renderTabs(){
+  const c = counts();
+  $('#tabs').innerHTML = TABS.map(([k,l]) => `<button class="tab ${k===tab?'on':''}" data-t="${k}">${l}${c[k]!=null?`<span class="c">${c[k]}</span>`:''}</button>`).join('');
+  $('#tabs').querySelectorAll('.tab').forEach(b => b.onclick = () => { tab=b.dataset.t; localStorage.setItem('tab',tab); renderTabs(); render(); });
+}
+function fillRetailers(){
+  const set = new Set();
+  ['ordered','shipped','delivered','cancelled'].forEach(k => S.stages[k].forEach(r => set.add(r.retailer)));
+  S.on_hand.forEach(r => r.retailers.forEach(x => set.add(x)));
+  const cur = $('#retailerFilter').value;
+  $('#retailerFilter').innerHTML = '<option value="">All retailers</option>' + [...set].sort().map(r => `<option ${r===cur?'selected':''}>${esc(r)}</option>`).join('');
+}
+$('#search').oninput = () => render();
+$('#retailerFilter').onchange = () => render();
+
+function matches(text, retailers){
+  const q = $('#search').value.trim().toLowerCase(), rf = $('#retailerFilter').value;
+  if (rf && !retailers.includes(rf)) return false;
+  return !q || text.toLowerCase().includes(q);
+}
+const img = (u, cls='thumb') => u ? `<img class="${cls}" src="${esc(u)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'${cls} empty',textContent:'No image'}))">` : `<div class="${cls} empty">No image</div>`;
+
+function render(){
+  $('#toolbar').style.display = tab==='settings' ? 'none' : 'flex';
+  $('#sellSelected').style.display = tab==='onhand' ? '' : 'none';
+  updateSellBtn();
+  if (['ordered','shipped','delivered','cancelled'].includes(tab)) return renderStage(tab);
+  if (tab==='onhand') return renderOnHand();
+  if (tab==='sold') return renderSold();
+  if (tab==='settings') return renderSettings();
+}
+
+function renderStage(k){
+  const rows = S.stages[k].filter(r => matches(`${r.name} ${r.order_number} ${r.recipient||''} ${r.retailer}`, [r.retailer]));
+  if (!rows.length) { $('#view').innerHTML = `<div class="empty-state">Nothing ${k} right now.</div>`; return; }
+  const next = {ordered:'shipped', shipped:'delivered', delivered:null, cancelled:'ordered'}[k];
+  $('#view').innerHTML = '<div class="list">' + rows.map(r => {
+    const each = r.unit_cost ?? r.unit_price;
+    const when = k==='delivered' ? r.delivered_at : k==='shipped' ? r.shipped_at : r.order_date;
+    return `<div class="row">
+      ${img(r.image_url)}
+      <div><div class="name">${esc(r.name)}</div>
+        <div class="meta"><span class="badge">${esc(r.retailer)}</span><span>#${esc(r.order_number)}</span>${r.recipient?`<span>${esc(r.recipient)}</span>`:''}<span>${fmtDate(when)}</span></div></div>
+      <div class="right"><div class="qty">×${r.stage_qty}</div>
+        <div class="muted small">${each!=null?money(each)+' ea paid':'price unknown'}</div>
+        <div style="display:flex;gap:6px">${next?`<button class="btn sm" data-mv="${r.id}" data-to="${next}">Mark ${next}</button>`:''}<button class="btn sm" data-edit="${r.id}">Edit</button></div></div>
+    </div>`; }).join('') + '</div>';
+  $('#view').querySelectorAll('[data-mv]').forEach(b => b.onclick = async () => { await api(`/api/items/${b.dataset.mv}/stage`,{method:'POST',body:{stage:b.dataset.to}}); toast('Moved to '+b.dataset.to); load(); });
+  $('#view').querySelectorAll('[data-edit]').forEach(b => b.onclick = () => openEdit(+b.dataset.edit));
+}
+
+function renderOnHand(){
+  const rows = S.on_hand.filter(r => matches(r.name, r.retailers.length?r.retailers:['']));
+  if (!rows.length) { $('#view').innerHTML = `<div class="empty-state">No stock on hand yet. Delivered items show up here automatically.</div>`; return; }
+  $('#view').innerHTML = '<div class="grid">' + rows.map(r => `
+    <div class="card ${selected.has(r.id)?'sel':''}">
+      <input type="checkbox" class="pick" data-pick="${r.id}" ${selected.has(r.id)?'checked':''}>
+      <div class="img ${r.image_url?'':'empty'}">${r.image_url?`<img src="${esc(r.image_url)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('empty');this.replaceWith('No image')">`:'No image'}</div>
+      <div class="body"><div class="name">${esc(r.name)}</div>
+        <div class="meta">${r.retailers.map(x=>`<span class="badge">${esc(x)}</span>`).join('')}</div>
+        ${r.missing_cost?`<div class="small" style="color:var(--amber)">Price missing on some units — set it from the Delivered tab (Edit)</div>`:''}
+        <div class="nums"><span>On hand<br><b>${r.qty}</b></span><span>Avg paid<br><b>${money(r.avg_cost)}</b></span><span>Value<br><b>${money(r.value)}</b></span></div>
+        <div class="acts"><button class="btn primary sm" data-sell="${r.id}" style="flex:1">Sell</button><button class="btn sm" data-pimg="${r.id}">Image</button></div>
+      </div></div>`).join('') + '</div>';
+  $('#view').querySelectorAll('[data-pick]').forEach(c => c.onchange = () => { const id=+c.dataset.pick; c.checked?selected.set(id,true):selected.delete(id); c.closest('.card').classList.toggle('sel',c.checked); updateSellBtn(); });
+  $('#view').querySelectorAll('[data-sell]').forEach(b => b.onclick = () => openSell([+b.dataset.sell]));
+  $('#view').querySelectorAll('[data-pimg]').forEach(b => b.onclick = async () => {
+    const p = S.on_hand.find(x => x.id===+b.dataset.pimg);
+    const u = prompt('Image URL for ' + p.name, p.image_url || ''); if (u===null) return;
+    await api('/api/products/'+p.id,{method:'PATCH',body:{image_url:u.trim()}}); load();
+  });
+}
+function updateSellBtn(){ const b=$('#sellSelected'); b.textContent = selected.size ? `Sell selected (${selected.size})` : 'Sell selected'; b.disabled = !selected.size; }
+$('#sellSelected').onclick = () => openSell([...selected.keys()]);
+
+function openSell(ids){
+  const prods = ids.map(id => S.on_hand.find(p => p.id===id)).filter(Boolean);
+  $('#sellRows').innerHTML = prods.map(p => `
+    <div class="sellrow" data-pid="${p.id}">
+      ${p.image_url?`<img src="${esc(p.image_url)}" referrerpolicy="no-referrer">`:'<span></span>'}
+      <div><div class="name small">${esc(p.name)}</div><div class="muted small">${p.qty} on hand · paid ${money(p.avg_cost)} avg</div></div>
+      <input type="number" class="sq" min="1" max="${p.qty}" value="1">
+      <input type="number" class="sp" min="0" step="0.01" placeholder="0.00">
+      <select class="sm"><option value="unit">per item</option><option value="total">total</option></select>
+    </div>`).join('');
+  $('#sellDate').value = new Date().toISOString().slice(0,10); $('#sellNote').value='';
+  $('#sellRows').oninput = sellPreview; $('#sellRows').onchange = sellPreview; sellPreview();
+  $('#sellDlg').showModal();
+}
+function sellEntries(){
+  return [...$('#sellRows').querySelectorAll('.sellrow')].map(r => ({product_id:+r.dataset.pid, qty:+r.querySelector('.sq').value, price:r.querySelector('.sp').value, mode:r.querySelector('.sm').value}));
+}
+function sellPreview(){
+  let rev=0, cost=0, ok=true;
+  sellEntries().forEach(e => { const p=S.on_hand.find(x=>x.id===e.product_id); if(e.price===''||!e.qty||e.qty>p.qty) ok=false;
+    const t = e.mode==='unit' ? +e.price*e.qty : +e.price; rev+=t||0; cost+=p.avg_cost*e.qty; });
+  const pr = rev-cost;
+  $('#sellPreview').innerHTML = `Sale ${money(rev)} · est. profit <b class="${pr>=0?'pos':'neg'}">${money(pr)}</b>`;
+  $('#sellConfirm').disabled = !ok;
+}
+$('#sellConfirm').onclick = async () => {
+  try {
+    const d = $('#sellDate').value;
+    const r = await api('/api/sell',{method:'POST',body:{entries:sellEntries().map(e=>({...e,price:+e.price})), note:$('#sellNote').value, sold_at: d ? new Date(d+'T12:00:00').toISOString() : null}});
+    const p = r.results.reduce((a,x)=>a+x.profit,0);
+    $('#sellDlg').close(); selected.clear(); toast(`Sale recorded · profit ${money(p)}`); load();
+  } catch(e){ toast(e.message); }
+};
+
+function renderSold(){
+  const rows = S.sales.filter(r => matches(`${r.name} ${r.note||''}`, ['']) );
+  if (!rows.length) { $('#view').innerHTML = `<div class="empty-state">No sales yet. Sell from the On hand tab.</div>`; return; }
+  $('#view').innerHTML = `<div class="panel" style="padding:0;overflow-x:auto"><table>
+    <tr><th></th><th>Item</th><th>Date</th><th class="n">Qty</th><th class="n">Sold for</th><th class="n">Paid</th><th class="n">Profit</th><th class="n">Margin</th><th></th></tr>
+    ${rows.map(r => `<tr><td style="width:52px">${img(r.image_url,'thumb')}</td><td><div class="name">${esc(r.name)}</div>${r.note?`<div class="muted small">${esc(r.note)}</div>`:''}</td>
+      <td>${fmtDate(r.sold_at)}</td><td class="n">${r.qty}</td><td class="n">${money(r.sale_total)}</td><td class="n">${money(r.cost_total)}</td>
+      <td class="n ${r.profit>=0?'pos':'neg'}">${money(r.profit)}</td><td class="n">${r.margin==null?'—':r.margin+'%'}</td>
+      <td><button class="btn sm danger" data-del="${r.id}" title="Undo sale – puts items back on hand">Undo</button></td></tr>`).join('')}
+  </table></div>`;
+  $('#view').querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if(!confirm('Undo this sale and put the items back on hand?')) return; await api('/api/sales/'+b.dataset.del,{method:'DELETE'}); toast('Sale undone'); load(); });
+}
+
+// ---------- edit item
+let editing = null;
+function openEdit(id){
+  const all = [...S.stages.ordered, ...S.stages.shipped, ...S.stages.delivered, ...S.stages.cancelled];
+  editing = all.find(r => r.id===id);
+  $('#eName').value = editing.name; $('#eQty').value = editing.qty; $('#ePrice').value = editing.unit_price ?? '';
+  $('#eCost').value = editing.unit_cost ?? ''; $('#eImg').value = editing.image_url ?? ''; $('#eStage').value='';
+  $('#editDlg').showModal();
+}
+$('#eSave').onclick = async () => {
+  try {
+    await api('/api/items/'+editing.id,{method:'PATCH',body:{name:$('#eName').value, qty:$('#eQty').value, unit_price:$('#ePrice').value, unit_cost:$('#eCost').value, image_url:$('#eImg').value}});
+    if ($('#eStage').value) await api(`/api/items/${editing.id}/stage`,{method:'POST',body:{stage:$('#eStage').value}});
+    $('#editDlg').close(); toast('Saved'); load();
+  } catch(e){ toast(e.message); }
+};
+$('#eDeleteOrder').onclick = async () => {
+  if (!confirm(`Delete order #${editing.order_number} and all its items?`)) return;
+  try { await api('/api/orders/'+editing.order_id,{method:'DELETE'}); $('#editDlg').close(); toast('Order deleted'); load(); } catch(e){ toast(e.message); }
+};
+
+// ---------- scanning
+$('#scanBtn').onclick = async () => { await api('/api/scan',{method:'POST',body:{}}); pollScan(); };
+async function pollScan(){
+  $('#scanBtn').disabled = true; $('#scanBtn').textContent = 'Scanning…';
+  const st = await api('/api/scan');
+  if (st.running) return setTimeout(pollScan, 2500);
+  $('#scanBtn').disabled = false; $('#scanBtn').textContent = 'Scan emails';
+  toast((st.log||[]).join(' · ') || 'Scan finished'); load();
+}
+
+// ---------- settings
+async function renderSettings(){
+  const [accs, shares] = await Promise.all([api('/api/accounts'), api('/api/shares')]);
+  $('#view').innerHTML = `
+  <div class="panel"><h3>Email inboxes</h3>
+    <p class="muted small" style="margin-top:0">Use an <b>app password</b>, not your normal password. Gmail: Google Account → Security → 2-Step Verification → App passwords. Outlook/Hotmail, Yahoo and iCloud have the same option.</p>
+    ${accs.length ? `<table><tr><th>Inbox</th><th>Folder</th><th>Last scan</th><th></th></tr>${accs.map(a=>`<tr><td><b>${esc(a.label)}</b><div class="muted small">${esc(a.email)} · ${esc(a.imap_host)}</div>${a.last_error?`<div class="neg small">${esc(a.last_error)}</div>`:''}</td><td>${esc(a.folder)}</td><td>${a.last_scan_at?new Date(a.last_scan_at).toLocaleString():'—'}</td><td><button class="btn sm danger" data-rmacc="${a.id}">Remove</button></td></tr>`).join('')}</table>` : '<p class="muted">No inboxes connected yet.</p>'}
+    <div class="form" style="margin-top:12px">
+      <label>Nickname<input type="text" id="aLabel" placeholder="Main Gmail"></label>
+      <label>Email address<input type="email" id="aEmail"></label>
+      <label>App password<input type="password" id="aPw"></label>
+      <label>Folder<input type="text" id="aFolder" placeholder="INBOX"></label>
+      <label>IMAP server (optional)<input type="text" id="aHost" placeholder="auto"></label>
+      <button class="btn primary" id="aAdd">Connect inbox</button>
+    </div>
+    <p class="muted small">Tip for Gmail: set Folder to <code>[Gmail]/All Mail</code> to include archived emails.</p>
+  </div>
+  <div class="panel"><h3>Scan</h3>
+    <p class="muted small" style="margin-top:0">"Scan emails" checks new emails since the last scan. It also runs automatically every night. To re-read older emails, rescan a window:</p>
+    <div class="toolbar"><input type="number" id="rsDays" value="120" style="width:90px"> <span class="muted">days</span> <button class="btn" id="rsGo">Rescan</button></div>
+    <div class="log">${esc((S.scan&&S.scan.log||[]).join('\n'))}</div>
+  </div>
+  <div class="panel"><h3>Share inventory</h3>
+    <p class="muted small" style="margin-top:0">Anyone with a link can view what's on hand (read-only). Delete a link to turn it off.</p>
+    <div class="toolbar"><input type="text" id="shLabel" placeholder="Link name, e.g. 'For Mike'"> <label class="small"><input type="checkbox" id="shPrices"> include what I paid</label> <button class="btn primary" id="shNew">Create link</button></div>
+    ${shares.length?`<table>${shares.map(s=>{const u=location.origin+'/s/'+s.token;return `<tr><td><b>${esc(s.label)}</b> <span class="muted small">${s.show_prices?'with prices':'qty only'}</span><div class="small"><a href="${u}" target="_blank">${u}</a></div></td><td style="text-align:right"><button class="btn sm" data-copy="${u}">Copy</button> <button class="btn sm danger" data-rmsh="${s.id}">Delete</button></td></tr>`}).join('')}</table>`:''}
+  </div>
+  <div class="panel"><h3>Import an email</h3>
+    <p class="muted small" style="margin-top:0">For orders in an inbox you haven't connected: download the email as .eml (Gmail: ⋮ → Download message) and drop it here.</p>
+    <div class="toolbar"><input type="file" id="emlFiles" accept=".eml,message/rfc822" multiple> <button class="btn" id="emlGo">Import</button></div>
+  </div>
+  <div class="panel"><h3>Add an order by hand</h3>
+    <div class="form">
+      <label>Retailer<input type="text" id="mRet" placeholder="Target"></label>
+      <label>Order # (optional)<input type="text" id="mNum"></label>
+      <label>Stage<select id="mStage"><option>ordered</option><option>shipped</option><option>delivered</option></select></label>
+    </div>
+    <div class="form" style="margin-top:8px">
+      <label style="grid-column:span 2">Item name<input type="text" id="mName"></label>
+      <label>Qty<input type="number" id="mQty" value="1" min="1"></label>
+      <label>Paid each<input type="number" id="mPrice" step="0.01"></label>
+      <label style="grid-column:1/-1">Image URL (optional)<input type="text" id="mImg"></label>
+      <button class="btn primary" id="mAdd">Add order</button>
+    </div>
+  </div>`;
+  $('#aAdd').onclick = async () => { $('#aAdd').disabled=true; $('#aAdd').textContent='Checking login…';
+    try { await api('/api/accounts',{method:'POST',body:{label:$('#aLabel').value,email:$('#aEmail').value,password:$('#aPw').value,folder:$('#aFolder').value,imap_host:$('#aHost').value}}); toast('Inbox connected — scanning'); await api('/api/scan',{method:'POST',body:{}}); pollScan(); renderSettings(); }
+    catch(e){ toast(e.message); $('#aAdd').disabled=false; $('#aAdd').textContent='Connect inbox'; } };
+  document.querySelectorAll('[data-rmacc]').forEach(b => b.onclick = async () => { if(!confirm('Remove this inbox? Orders already found stay.')) return; await api('/api/accounts/'+b.dataset.rmacc,{method:'DELETE'}); renderSettings(); });
+  $('#rsGo').onclick = async () => { await api('/api/scan',{method:'POST',body:{days:+$('#rsDays').value}}); pollScan(); };
+  $('#shNew').onclick = async () => { const r = await api('/api/shares',{method:'POST',body:{label:$('#shLabel').value,show_prices:$('#shPrices').checked}}); navigator.clipboard?.writeText(r.url).catch(()=>{}); toast('Link created and copied'); renderSettings(); };
+  document.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => { navigator.clipboard?.writeText(b.dataset.copy); toast('Copied'); });
+  document.querySelectorAll('[data-rmsh]').forEach(b => b.onclick = async () => { await api('/api/shares/'+b.dataset.rmsh,{method:'DELETE'}); renderSettings(); });
+  $('#emlGo').onclick = async () => { const fd=new FormData(); [...$('#emlFiles').files].forEach(f=>fd.append('files',f));
+    try { const r = await api('/api/import-email',{method:'POST',body:fd}); toast(`Imported ${r.imported.length} email(s)`); load(); } catch(e){ toast(e.message); } };
+  $('#mAdd').onclick = async () => {
+    try { await api('/api/orders',{method:'POST',body:{retailer:$('#mRet').value,order_number:$('#mNum').value,stage:$('#mStage').value,items:[{name:$('#mName').value,qty:$('#mQty').value,unit_price:$('#mPrice').value,image_url:$('#mImg').value}]}}); toast('Order added'); load(); }
+    catch(e){ toast(e.message); } };
+}
+
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: order-tracker
+    runtime: python
+    plan: starter            # always-on, so the nightly scan runs. "free" works but sleeps.
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn -w 1 --threads 8 -b 0.0.0.0:$PORT tracker.app:app
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: DATABASE_URL
+        fromDatabase:
+          name: order-tracker-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true   # also encrypts stored app passwords; don't change it later
+      - key: APP_PASSWORD
+        sync: false           # you set this in the Render dashboard — it's your login
+      - key: NIGHTLY_SCAN_HOUR
+        value: "3"
+      - key: TZ_NAME
+        value: America/New_York
+      - key: SCAN_DAYS
+        value: "120"
+
+databases:
+  - name: order-tracker-db
+    plan: basic-256mb
