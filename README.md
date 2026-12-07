@@ -21,7 +21,7 @@ Scans your inboxes for order emails (Target, Walmart, Pokémon Center, Best Buy,
 4. Open the service URL, log in, go to **Settings → Email inboxes** and connect each inbox.
 
 Notes:
-- `render.yaml` uses the **starter** web plan so the nightly scan can run; on the free plan the service sleeps and the nightly scan only happens if the app is awake. The database uses `basic-256mb`. Change plans in `render.yaml` if you want.
+- `render.yaml` uses Render's **free** plans. The web service sleeps after 15 minutes without visitors (about a minute to wake up), so the nightly scan only runs if the app happens to be awake — use the Scan button. The **free database expires 30 days after it's created**; upgrade it in Render before then (there's a 14-day grace period) or the data is deleted.
 - Don't change `SECRET_KEY` after inboxes are connected, or the stored app passwords can't be decrypted (just reconnect them if you do).
 
 ## App passwords

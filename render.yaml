@@ -2,7 +2,7 @@ services:
   - type: web
     name: order-tracker
     runtime: python
-    plan: starter            # always-on, so the nightly scan runs. "free" works but sleeps.
+    plan: free               # sleeps after 15 min idle; "starter" keeps it always on
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn -w 1 --threads 8 -b 0.0.0.0:$PORT tracker.app:app
     healthCheckPath: /healthz
@@ -26,4 +26,4 @@ services:
 
 databases:
   - name: order-tracker-db
-    plan: basic-256mb
+    plan: free               # free databases expire 30 days after creation
